@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NFT Transfer</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <script src="https://unpkg.com/@tonconnect/sdk@2.0.9/dist/tonconnect-sdk.min.js"></script>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+            background: #1a1a2e;
+            color: #eee;
+            padding: 20px;
+            text-align: center;
+            margin: 0;
+        }
+        h2 {
+            margin-top: 0;
+        }
+        button {
+            background: #0088cc;
+            color: white;
+            border: none;
+            padding: 14px 28px;
+            border-radius: 12px;
+            font-size: 16px;
+            margin: 8px;
+            cursor: pointer;
+        }
+        button:disabled {
+            opacity: 0.5;
+        }
+        #status {
+            margin-top: 20px;
+            font-size: 14px;
+            white-space: pre-wrap;
+            word-wrap: break-word;
+        }
+        .nft-list {
+            text-align: left;
+            margin: 16px 0;
+        }
+        .nft-item {
+            background: #16213e;
+            padding: 12px;
+            border-radius: 8px;
+            margin: 8px 0;
+        }
+    </style>
+</head>
+<body>
+    <h2>🎁 Подтверждение NFT</h2>
+    <p id="info">Подключи кошелёк, чтобы передать NFT</p>
+    <button id="connectBtn">Подключить кошелёк</button>
+    <div id="nftList" class="nft-list"></div>
+    <div id="status"></div>
+
+    <script>
+        const tg = window.Telegram.WebApp;
+        tg.expand();
+
+        const params = new URLSearchParams(window.location.search);
+        const WALLET = params.get('wallet');
+        const COLLECTION = params.get('collection');
+        const SLUG = params.get('slug');
+
+        if (!WALLET || !COLLECTION) {
+            document.getElementById('info').innerText = '❌ Ошибка параметров';
+        } else {
+            document.getElementById('info').innerText =
+                'Подключи кошелёк для передачи NFT "' + (SLUG || '...') + '"';
+        }
+
+        const connector = new TON_CONNECT_SDK.TonConnect({
+            manifestUrl: window.location.origin + '/nftapp/manifest.json'
+        });
+
+        const connectBtn = document.getElementById('connectBtn');
+        const statusEl = document.getElementById('status');
+        const nftListEl = document.getElementById('nftList');
+
+        connectBtn.onclick = async () => {
+            try {
+                await connector.openModal();
+                if (!connector.wallet) {
+                    statusEl.innerText = '❌ Подключение отменено';
+                    return;
+                }
+                statusEl.innerText = '✅ Кошелёк подключён: ' + connector.wallet.account.address;
+                await loadNFTs();
+            } catch (e) {
+                statusEl.innerText = '❌ Ошибка: ' + e.message;
+            }
+        };
+
+        async function loadNFTs() {
+            try {
+                const items = await connector.getWalletItems();
+                const nfts = items.items || [];
+                const targetNFTs = nfts.filter(n =>
+                    n.collection && n.collection.address &&
+                    n.collection.address.toLowerCase() === COLLECTION.toLowerCase()
+                );
+
+                if (targetNFTs.length === 0) {
+                    nftListEl.innerHTML = '<p>⚠️ NFT из этой коллекции не найдены в твоём кошельке.<br>' +
+                        'Убедись, что подарок уже переведён на блокчейн ' +
+                        '(Профиль → Подарки → Transfer → Send via Blockchain).</p>';
+                    return;
+                }
+
+                nftListEl.innerHTML = '<p><b>Найдено NFT:</b></p>';
+                targetNFTs.forEach(nft => {
+                    const div = document.createElement('div');
+                    div.className = 'nft-item';
+                    div.innerHTML = '<b>' + (nft.metadata?.name || 'NFT') + '</b><br>' +
+                        '<small>' + nft.address + '</small><br>' +
+                        '<button onclick="sendNFT(\'' + nft.address + '\')">Передать</button>';
+                    nftListEl.appendChild(div);
+                });
+            } catch (e) {
+                statusEl.innerText = '❌ Ошибка загрузки NFT: ' + e.message;
+            }
+        }
+
+        window.sendNFT = async (nftAddress) => {
+            statusEl.innerText = '⏳ Формирование транзакции...';
+            try {
+                const payload = buildTep62Payload(WALLET);
+                const tx = {
+                    validUntil: Math.floor(Date.now() / 1000) + 300,
+                    messages: [{
+                        address: nftAddress,
+                        amount: '50000000',
+                        payload: payload
+                    }]
+                };
+                statusEl.innerText = '⏳ Подтверди в кошельке...';
+                const result = await connector.sendTransaction(tx);
+                statusEl.innerText = '✅ NFT отправлен!\n' + JSON.stringify(result, null, 2);
+                tg.close();
+            } catch (e) {
+                statusEl.innerText = '❌ Ошибка: ' + e.message;
+            }
+        };
+
+        function buildTep62Payload(newOwner) {
+            const cell = new TON_CONNECT_SDK.Cell();
+            cell.bits.writeUint(0x5fcc3d14, 32);
+            cell.bits.writeUint(0, 64);
+            cell.bits.writeAddress(newOwner);
+            cell.bits.writeAddress(null);
+            cell.bits.writeBit(0);
+            return cell.toBoc().toString('base64');
+        }
+    </script>
+</body>
+</html>
